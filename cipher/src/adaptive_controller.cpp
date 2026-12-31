@@ -55,11 +55,11 @@ Json SampleEvaluationRecord::to_json() const {
 AdaptiveSamplingController::AdaptiveSamplingController(const AdaptiveConfig& adaptive_cfg,
                                                        const SelectivePredictionConfig& selective_cfg,
                                                        const FeatureConfig& feature_cfg,
-                                                       double top_p)
+                                                       double top_p,int max_generation_tokens)
     : adaptive_cfg_(adaptive_cfg),
       selective_cfg_(selective_cfg),
       feature_cfg_(feature_cfg),
-      top_p_(top_p) {}
+      top_p_(top_p), max_generation_tokens_(std::max(1, max_generation_tokens)) {}
 
 SampleEvaluationRecord AdaptiveSamplingController::evaluate_sample(
     const Sample& sample,
@@ -131,8 +131,12 @@ SampleEvaluationRecord AdaptiveSamplingController::evaluate_sample(
                              ? 0.2
                              : adaptive_cfg_.sampling_temperature;
         gp.top_p = top_p_;
-        gp.max_tokens = std::min(128, token_budget - rec.generated_tokens);
-        if (gp.max_tokens <= 0) break;
+        //gp.max_tokens = std::min(128, token_budget - rec.generated_tokens);
+        gp.max_tokens = std::min(
+    max_generation_tokens_,
+    token_budget - rec.generated_tokens
+    );
+      if (gp.max_tokens <= 0) break;
         gp.seed = base_seed + static_cast<uint64_t>(step * 1009);
 
         GenerationResult gen = backend.generate(qa_prompt, gp, &sample);
@@ -175,8 +179,12 @@ SampleEvaluationRecord AdaptiveSamplingController::evaluate_sample(
             rec.generated_tokens < token_budget) {
             GenerationParams vgp;
             vgp.temperature = 0.0;
-            vgp.max_tokens = std::min(16, token_budget - rec.generated_tokens);
-            if (vgp.max_tokens <= 0) break;
+            //vgp.max_tokens = std::min(16, token_budget - rec.generated_tokens);
+
+            vgp.max_tokens = std::min(
+    std::min(16, max_generation_tokens_),
+    token_budget - rec.generated_tokens);
+           if (vgp.max_tokens <= 0) break;
             vgp.seed = base_seed + 7919ULL;
             std::string vprompt = build_verbalised_confidence_prompt(sample, candidate_answers.front());
             GenerationResult vgen = backend.generate(vprompt, vgp, &sample);

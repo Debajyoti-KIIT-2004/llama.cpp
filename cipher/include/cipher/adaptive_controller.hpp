@@ -66,7 +66,7 @@ public:
     AdaptiveSamplingController(const AdaptiveConfig& adaptive_cfg,
                                const SelectivePredictionConfig& selective_cfg,
                                const FeatureConfig& feature_cfg,
-                               double top_p = 0.95);
+                               double top_p = 0.95,int max_generation_tokens = 128);
 
     // Executes one sample under the chosen experimental method.
     // Strictly enforces max_samples, max_call_budget, and max_token_budget.
@@ -83,6 +83,7 @@ private:
     SelectivePredictionConfig selective_cfg_;
     FeatureConfig feature_cfg_;
     double top_p_;
+    int max_generation_tokens_;
 };
 
 } // namespace cipher

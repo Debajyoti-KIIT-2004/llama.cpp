@@ -541,6 +541,7 @@ void collect_calibration_examples(const std::vector<Sample>& samples,
                                   const FeatureConfig& feat_cfg,
                                   const AdaptiveConfig& adaptive_cfg,
                                   double top_p,
+                                   int max_generation_tokens,
                                   uint64_t seed,
                                   size_t& inference_calls,
                                   size_t& generated_tokens,
@@ -575,7 +576,8 @@ for (size_t idx = 0; idx < samples.size(); ++idx) {
             GenerationParams gp;
             gp.temperature = adaptive_cfg.sampling_temperature;
             gp.top_p = top_p;
-            gp.max_tokens = 128;
+            //gp.max_tokens = 128;
+            gp.max_tokens = std::max(1, max_generation_tokens);
             gp.seed = s_seed + static_cast<uint64_t>(k * 1009);
             GenerationResult gen = backend.generate(qa_prompt, gp, &s);
             inference_calls++;
@@ -593,7 +595,8 @@ for (size_t idx = 0; idx < samples.size(); ++idx) {
                 if (feat_cfg.use_verbalised_confidence) {
                     GenerationParams vgp;
                     vgp.temperature = 0.0;
-                    vgp.max_tokens = 16;
+                    //vgp.max_tokens = 16;
+                    vgp.max_tokens = std::min(16, std::max(1, max_generation_tokens));
                     vgp.seed = s_seed + 7919ULL;
                     GenerationResult vgen = backend.generate(
                         build_verbalised_confidence_prompt(s, answers.front()), vgp, &s);
@@ -663,19 +666,20 @@ BenchmarkResult BenchmarkEngine::run_benchmark(const DatasetSplits& splits,
      size_t calibration_tokens = 0;
      size_t validation_calls = 0;
      size_t validation_tokens = 0;
- collect_calibration_examples(
+  collect_calibration_examples(
     splits.calibration, backend, extractor, config_.features,
     config_.adaptive, config_.inference.top_p,
+    config_.inference.max_tokens,
     config_.inference.seed,
     calibration_calls, calibration_tokens,
-    cal_single, cal_multi,true);
-
-collect_calibration_examples(
+    cal_single, cal_multi, true);
+  collect_calibration_examples(
     splits.validation, backend, extractor, config_.features,
     config_.adaptive, config_.inference.top_p,
+    config_.inference.max_tokens,
     config_.inference.seed + 50000ULL,
     validation_calls, validation_tokens,
-    val_single, val_multi,false);
+    val_single, val_multi, false);
 
     // 2. Fit reliability estimators
     ReliabilityEstimator entropy_est(config_.calibration);
@@ -699,7 +703,7 @@ collect_calibration_examples(
     // 3. Evaluate all 5 methods on identical test samples
         AdaptiveSamplingController controller(
         config_.adaptive, config_.selective, config_.features,
-        config_.inference.top_p);
+        config_.inference.top_p, config_.inference.max_tokens);
 
     // Select methods valid under the configured experiment budget.
         std::vector<InferenceMethod> methods;
@@ -860,13 +864,14 @@ size_t ablation_validation_tokens = 0;
 collect_calibration_examples(
     splits.calibration, backend, extractor, spec.cfg.features,
     spec.cfg.adaptive, spec.cfg.inference.top_p,
+    spec.cfg.inference.max_tokens,
     spec.cfg.inference.seed,
     ablation_calibration_calls, ablation_calibration_tokens,
-    cal_s, cal_m,true);
+    cal_s, cal_m, true);
 
 collect_calibration_examples(
     splits.validation, backend, extractor, spec.cfg.features,
-    spec.cfg.adaptive, spec.cfg.inference.top_p,
+    spec.cfg.adaptive, spec.cfg.inference.top_p,spec.cfg.inference.max_tokens,
     spec.cfg.inference.seed + 50000ULL,
     ablation_validation_calls, ablation_validation_tokens,
     val_s, val_m,false);
@@ -878,7 +883,7 @@ collect_calibration_examples(
 
         AdaptiveSamplingController ctrl(
             spec.cfg.adaptive, spec.cfg.selective, spec.cfg.features,
-            spec.cfg.inference.top_p);
+            spec.cfg.inference.top_p,spec.cfg.inference.max_tokens);
         std::vector<SampleEvaluationRecord> recs;
         recs.reserve(splits.test.size());
         for (size_t idx = 0; idx < splits.test.size(); ++idx) {
