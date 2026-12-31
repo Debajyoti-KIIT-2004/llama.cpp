@@ -1,0 +1,25 @@
+# Build artifacts
+build/
+build-native/
+cmake-build-*/
+
+# Experimental outputs
+results/
+*.log
+
+# Backups
+backups/
+*.backup
+*.backup.*
+*.bak
+*.pre_extraction
+
+# Temporary files
+test_cipher.cpp
+*.swp
+*~
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,123 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+\usepackage{xcolor}
+
+\title{\textbf{CIPHER: Compute-Adaptive Uncertainty Estimation for Small Language Models under Distribution Shift}}
+\author{Author Name(s) \\ Institution / Affiliation \\ \texttt{contact@example.edu}}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Small language models (SLMs) deployed on CPU-only hardware frequently generate fluent yet incorrect responses with poorly calibrated confidence. While multi-sample uncertainty estimation methods such as self-consistency improve error detection, invoking repeated model passes for every query incurs substantial latency and token overhead. We introduce \textbf{CIPHER}, a modular C++20 research framework for investigating compute-adaptive uncertainty estimation under distribution shift. CIPHER combines token-level predictive entropy, verbalised confidence, semantic disagreement, and lightweight distribution-shift indicators inside a calibrated reliability estimator, coupled with a dynamic sampling controller that allocates extra inference passes only to uncertain queries under strict call and token budgets. We define a reproducible experimental protocol spanning mathematical reasoning (GSM8K), truthfulness (TruthfulQA), and code generation (MBPP) across in-distribution and shifted regimes, evaluating selective prediction (AUROC, AURC, Risk@Coverage), calibration (ECE, Brier score), and CPU computational cost. \textit{[Note: Empirical result tables in this template contain explicit placeholders pending execution with local quantised GGUF models via \texttt{llama.cpp}.]}
+\end{abstract}
+
+\section{Introduction}
+Quantised small language models (1B--7B parameters) enable private, low-cost local inference on commodity CPUs. However, reliable deployment requires knowing when a model's output should be trusted and when the system should abstain. Existing single-pass signals---such as verbalised confidence or token-level entropy---often degrade under distribution shift, whereas multi-sample methods like fixed-budget self-consistency multiply inference cost linearly with sample count $K$.
+
+This work investigates whether an adaptive inference controller can achieve a superior cost--reliability Pareto frontier by reserving multi-sample semantic disagreement checks for queries where initial single-pass signals indicate ambiguity. Specifically, we address four falsifiable research questions:
+\begin{itemize}
+    \item \textbf{RQ1 (Multi-Signal Estimation):} Does combining heterogeneous uncertainty signals improve error detection over individual signals?
+    \item \textbf{RQ2 (Adaptive Computation):} Can dynamic sample allocation match the selective prediction quality of fixed-budget self-consistency at lower token and latency cost?
+    \item \textbf{RQ3 (Distribution Shift):} How does adaptive uncertainty estimation behave under paraphrase, prompt-format, complexity, and cross-domain shifts?
+    \item \textbf{RQ4 (Probabilistic Calibration):} Does validation-based calibration over multi-signal features reduce ECE and Brier score relative to uncalibrated baselines?
+\end{itemize}
+
+\section{Methodology}
+
+\subsection{Uncertainty Feature Extraction}
+For a query $q$ and generated response sequence $y = (y_1, \dots, y_T)$, CIPHER extracts four independent signal families with explicit missing-value tracking:
+\begin{enumerate}
+    \item \textbf{Token Predictive Entropy:} At each generation step $t$ where backend logits are exposed, predictive entropy is computed as
+    \begin{equation}
+        H(Y_t \mid q, y_{<t}) = -\sum_{v \in \mathcal{V}_k} p_t(v) \log p_t(v),
+    \end{equation}
+    aggregated via mean and maximum across valid token positions.
+    \item \textbf{Verbalised Confidence:} A structured prompt elicits a scalar confidence score $c_{\text{verb}} \in [0, 1]$, with strict schema validation and explicit parse-failure logging.
+    \item \textbf{Semantic Disagreement:} Across $k \ge 2$ sampled responses $\{y^{(1)}, \dots, y^{(k)}\}$, normalised answers are embedded and compared via pairwise cosine similarity to measure semantic dispersion and majority-cluster consensus.
+    \item \textbf{Distribution-Shift Indicators:} Lightweight lexical and embedding proxies (question length, token count, vocabulary diversity, structural complexity, and cosine distance to the calibration centroid).
+\end{enumerate}
+
+\subsection{Calibrated Reliability Estimation}
+Given feature vector $\mathbf{x} \in \mathbb{R}^d$ standardised on the calibration split, CIPHER estimates correctness probability via L2-regularised logistic regression:
+\begin{equation}
+    P(\text{correct} \mid \mathbf{x}) = \sigma\!\left(w_0 + \mathbf{w}^\top \mathbf{x}\right) = \frac{1}{1 + \exp\!\left(-(w_0 + \mathbf{w}^\top \mathbf{x})\right)},
+\end{equation}
+with regularisation strength selected on a held-out validation split. We also compare against Pool Adjacent Violators (PAVA) isotonic regression and uncalibrated multi-signal averaging. Test-set leakage is prevented programmatically by rejecting any \texttt{test}-labeled record during fitting and by isolating paraphrase groups across splits.
+
+\subsection{Compute-Adaptive Sampling Controller}
+On each query, CIPHER performs an initial inference pass ($k=1$) and computes an initial reliability estimate $\hat{p}_1$:
+\begin{itemize}
+    \item If $\hat{p}_1 \ge \tau_{\text{high}}$ or $\hat{p}_1 \le \tau_{\text{low}}$, inference terminates immediately.
+    \item If $\tau_{\text{low}} < \hat{p}_1 < \tau_{\text{high}}$, the controller allocates additional samples iteratively up to hard budgets $K_{\max}$ (calls) and $B_{\text{tok}}$ (tokens), recomputing semantic disagreement and $\hat{p}_k$ at each step.
+    \item Finally, the system \texttt{ACCEPT}s the answer if $\hat{p}_{\text{final}} \ge \tau_{\text{abstain}}$, and \texttt{ABSTAIN}s otherwise.
+\end{itemize}
+
+\section{Experimental Setup}
+\begin{itemize}
+    \item \textbf{Inference Engine:} C++20 CIPHER engine linked against \texttt{llama.cpp} on CPU-only hardware.
+    \item \textbf{Models:} \textit{[TBD: list exact GGUF model families, parameter counts, and quantisation formats, e.g., Q4\_K\_M / Q8\_0]}.
+    \item \textbf{Datasets:} GSM8K (mathematics), TruthfulQA (truthfulness), and MBPP (code generation), evaluated under \texttt{in\_distribution}, \texttt{paraphrase\_shift}, \texttt{prompt\_format\_shift}, \texttt{complexity\_shift}, and \texttt{domain\_shift} partitions.
+    \item \textbf{Metrics:} Accuracy, Coverage, Selective Risk, ECE (10 bins), Brier Score, AUROC, AURC, average calls/tokens, P50/P95 latency (ms), peak RSS (MB), and 95\% bootstrap confidence intervals ($B=1000$).
+\end{itemize}
+
+\section{Results (Pending Real GGUF Execution)}
+Table~\ref{tab:main_results} and Table~\ref{tab:ablations} define the primary reporting schemas. Populate these tables exclusively from verified \texttt{llama.cpp} runs (\texttt{is\_simulated = false}) exported by \texttt{cipher benchmark} and \texttt{cipher ablate}.
+
+\begin{table}[ht]
+\centering
+\caption{Main benchmark comparison across all five methods on real GGUF models (95\% bootstrap CIs).}
+\label{tab:main_results}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{AUROC} $\uparrow$ & \textbf{AURC} $\downarrow$ & \textbf{ECE} $\downarrow$ & \textbf{Brier} $\downarrow$ & \textbf{Risk@Cov} $\downarrow$ & \textbf{Calls} $\downarrow$ & \textbf{Tokens} $\downarrow$ \\
+\midrule
+Verbalised Confidence   & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] & 1.00  & [TBD] \\
+Token Entropy           & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] & 1.00  & [TBD] \\
+Fixed Self-Consistency  & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] & 5.00  & [TBD] \\
+Static Multi-Signal     & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] & 5.00  & [TBD] \\
+\textbf{CIPHER (Adaptive)} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\caption{Ablation study isolating individual uncertainty signals, calibration, and adaptive stopping.}
+\label{tab:ablations}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Configuration} & \textbf{AUROC} $\uparrow$ & \textbf{AURC} $\downarrow$ & \textbf{ECE} $\downarrow$ & \textbf{Calls} $\downarrow$ & \textbf{Tokens} $\downarrow$ \\
+\midrule
+Full CIPHER                  & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation A: No Token Entropy & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation B: No Verbalised    & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation C: No Disagreement  & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation D: No Shift Proxies & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation E: No Calibration   & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation F: Isotonic (PAVA)  & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+Ablation G: Fixed Budget     & [TBD] & [TBD] & [TBD] & [TBD] & [TBD] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion and Limitations}
+\begin{itemize}
+    \item \textbf{Calibration Generalisation:} Validation-fitted reliability estimators remain susceptible to severe covariate or label shifts when shift indicators fail to separate unfamiliar inputs.
+    \item \textbf{Backend Logit Exposure:} Token-level entropy requires inference backends that expose vocabulary logits or top-$k$ token probabilities; CIPHER handles missing probability metadata explicitly rather than imputing zeros.
+    \item \textbf{CPU Latency Overhead:} Embedding-based semantic disagreement and repeated sampling introduce CPU memory and latency overhead that must be weighed against error-reduction gains on target hardware.
+\end{itemize}
+
+\section{Conclusion}
+CIPHER provides a reproducible, zero-leakage C++20 testbed for systematically evaluating compute-adaptive uncertainty estimation in small language models. By unifying heterogeneous uncertainty signals, lightweight calibration, and budget-constrained adaptive sampling, the framework enables rigorous empirical evaluation of the reliability--compute trade-off under distribution shift.
+
+\end{document}
