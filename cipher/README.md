@@ -1,117 +1,225 @@
 # CIPHER
 
-**Compute-Adaptive Uncertainty Estimation for Small Language Models under Distribution Shift**
+**Compute-Adaptive Uncertainty Estimation for Small Language Models**
 
-CIPHER is a modular C++20 research framework designed for CPU-only systems to investigate whether compute-adaptive uncertainty estimation can improve prediction reliability and inference efficiency in quantised small language models (SLMs) under controlled distribution shifts.
+CIPHER is a modular C++20 research framework investigating uncertainty estimation, adaptive inference, and selective prediction in resource-constrained language models.
+
+The project explores how multiple uncertainty signals can guide inference-time computation, allowing a model to allocate additional sampling when predictions are uncertain and abstain when reliability is insufficient.
+
+CIPHER integrates with [llama.cpp](https://github.com/ggml-org/llama.cpp) and supports local quantized GGUF models, with a CPU-oriented development and evaluation workflow.
+
+> **Research status:** Engineering and validation prototype. Authentic GSM8K integration and smoke testing are implemented. Large-scale empirical evaluation and claims of performance improvement remain future work.
+
+## Research Motivation
+
+Small language models offer lower inference costs and can run on local hardware, but their predictions may be unreliable, particularly when uncertainty is poorly estimated.
+
+CIPHER investigates three related questions:
+
+1. Can multiple uncertainty signals provide more useful reliability estimates than individual signals?
+2. Can adaptive sampling allocate inference computation more efficiently than fixed sampling?
+3. Can calibrated reliability estimates support selective prediction through acceptance and abstention decisions?
+
+The framework measures prediction quality alongside inference cost rather than treating accuracy as the only objective.
+
+## Architecture
+
+CIPHER is organised into seven logical layers:
+
+1. **Configuration:** Experiment parameters, model settings, budgets and calibration configuration.
+2. **Dataset Management:** JSONL loading, explicit dataset splits, validation and leakage checks.
+3. **Inference:** Native llama.cpp integration, GGUF model execution, replay and mock backends.
+4. **Uncertainty Extraction:** Predictive entropy, verbalised confidence, semantic disagreement and shift-related indicators.
+5. **Reliability Estimation:** Calibration and confidence estimation using multiple uncertainty features.
+6. **Adaptive Sampling:** Budget-constrained sampling and accept/abstain decisions.
+7. **Evaluation:** Benchmark execution, calibration metrics, selective prediction metrics and experiment logging.
 
 ## Core Capabilities
 
-- **7-Layer C++20 Architecture**: Configuration, Dataset Management, Inference (`llama.cpp` GGUF + Replay + Mock Dry-Run), Uncertainty Feature Extraction, Reliability Estimation, Adaptive Sampling Controller, and Evaluation & Benchmarking.
-- **Zero-Dependency Offline Build**: Compiles out-of-the-box with `g++` (C++20) and `make` using a bundled JSON parser and test runner, while supporting full `CMake` integration with `llama.cpp` (`-DCIPHER_ENABLE_LLAMACPP=ON`) and `GoogleTest` (`-DCIPHER_USE_GTEST=ON`).
-- **Four Uncertainty Signal Families**:
-  - Token-level predictive entropy ($H(X) = -\sum p(x)\log p(x)$, mean and max aggregation).
-  - Verbalised confidence parsing with strict range validation and failure tracking.
-  - Multi-sample semantic disagreement via embedding cosine similarity.
-  - Distribution-shift indicators (length, token count, vocabulary statistics, embedding distance, structural complexity).
-- **Calibrated Reliability Estimation**: Logistic regression with L2 regularisation selection on validation data, isotonic regression (PAVA), single-signal calibration, and simple averaging—with strict runtime enforcement against test-set leakage.
-- **Compute-Adaptive Sampling & Selective Prediction**: Dynamically allocates additional inference samples only when initial reliability is uncertain, respecting hard per-query call and token budgets, then decides to accept or abstain.
-- **Reproducible Benchmarking & Ablations**: Evaluates all five comparative methods (`verbalised_confidence`, `token_entropy`, `fixed_self_consistency`, `static_multi_signal`, `adaptive_multi_signal`), computes ECE, Brier score, AUROC, AURC, Risk@Coverage, latency percentiles (P50/P95), peak RSS, bootstrap confidence intervals, and runs Ablations A–G.
+### Uncertainty Estimation
+
+- Token-level predictive entropy.
+- Verbalised confidence parsing.
+- Semantic disagreement across multiple generations.
+- Distribution-related indicators, including vocabulary and structural features.
+
+### Reliability Calibration
+
+- Logistic regression with L2 regularisation.
+- Feature normalisation.
+- Validation-based regularisation selection.
+- Prefix-based calibration examples.
+- Group-aware sample weighting to prevent multiple prefixes from disproportionately weighting individual questions.
+- Isotonic calibration support.
+
+### Adaptive Inference
+
+- Dynamic allocation of additional model generations.
+- Configurable inference-call and generated-token budgets.
+- Confidence-based stopping.
+- Selective prediction through acceptance and abstention.
+
+### Evaluation
+
+- Accuracy and coverage.
+- Selective risk.
+- Expected Calibration Error (ECE).
+- Brier score.
+- AUROC and AURC.
+- Risk–coverage analysis.
+- Inference calls and generated-token accounting.
+- Calibration and validation overhead instrumentation.
+
+## Technology Stack
+
+- C++20
+- llama.cpp
+- GGUF quantized language models
+- CMake
+- Python 3
+- JSONL and Parquet datasets
+- PyArrow for authentic GSM8K conversion
 
 ## Repository Structure
 
 ```text
 cipher/
-├── CMakeLists.txt                     # Portable CMake build (Ubuntu Linux & Windows 11/WSL2)
-├── Makefile                           # Zero-dependency offline C++20 build & test runner
-├── README.md                          # Project overview and usage instructions
+├── CMakeLists.txt
+├── Makefile
+├── README.md
 ├── configs/
-│   └── default_experiment.json        # Experiment, budget, calibration, and shift settings
-├── include/cipher/                    # Public C++20 headers (Layers 1–7 + JSON)
-├── src/                               # Implementation and CLI entrypoint
-├── tests/                             # Unit and scientific validation tests (10 tests)
+│   ├── default_experiment.json
+│   ├── qwen_gsm8k_authentic_smoke.json
+│   └── qwen_gsm8k_authentic_smoke_128.json
+├── data/
+│   ├── authentic/
+│   │   └── gsm8k/
+│   │       ├── source/
+│   │       ├── manifest.json
+│   │       ├── gsm8k_cipher.jsonl
+│   │       └── gsm8k_smoke.jsonl
+│   └── ...
+├── include/cipher/
+├── src/
+├── tests/
 ├── scripts/
-│   ├── prepare_datasets.py            # Generates/prepares GSM8K, TruthfulQA, MBPP + shift splits
-│   ├── verify_metrics.py              # Independent scikit-learn/numpy metric verification
-│   └── plot_results.py                # Matplotlib publication figure generator
-├── data/                              # Sample JSONL datasets with shift & paraphrase group labels
+│   └── convert_gsm8k.py
 ├── docs/
-│   ├── ARCHITECTURE.md                # Detailed 7-layer system architecture
-│   └── METHODOLOGY.md                 # Research questions, hypotheses, metrics, and ablations
-├── paper/
-│   └── cipher_manuscript.tex          # LaTeX research manuscript template
-└── results/                           # Verified mock dry-run outputs and figures
+└── paper/
 ```
 
-## Quick Start (Offline Build & Dry Run)
+## Build
 
-### 1. Build and Run Tests (`make`)
+CIPHER is developed alongside llama.cpp.
+
+From the CIPHER project directory:
 
 ```bash
-make all
-make test
+cmake -B build-native \
+  -DCIPHER_ENABLE_LLAMACPP=ON \
+  -DLLAMACPP_DIR=..
+
+cmake --build build-native -j 4
 ```
 
-All 10 unit and scientific validation tests (entropy math, verbalised confidence parsing, semantic disagreement, isotonic monotonicity, metric accuracy, budget enforcement, zero test-set leakage, paraphrase split isolation, and deterministic reproducibility) will execute.
-
-### 2. Validate Datasets & Run End-to-End Dry-Run Benchmark
+Run the test suite:
 
 ```bash
-# Validate a JSONL dataset and inspect its content hash
-./build/cipher validate-dataset --input data/gsm8k_sample.jsonl
-
-# Run the 5-method benchmark suite (uses mock_stochastic backend by default)
-./build/cipher benchmark --config configs/default_experiment.json
-
-# Run the full Ablations A–G suite
-./build/cipher ablate --config configs/default_experiment.json
+./build-native/cipher_tests
 ```
 
-> **Scientific Integrity Notice**: The default configuration uses `"backend": "mock_stochastic"` so the entire pipeline can be built, tested, and verified on CPU-only environments without GGUF weights. All outputs from this mode are explicitly tagged `"is_simulated": true` and must **never** be reported as empirical LLM findings.
+**Current validation:** 41 tests passing, 0 failing.
 
-### 3. Verify Metrics & Generate Figures (Python)
+## Dataset Preparation
+
+CIPHER includes synthetic development datasets and an authentic GSM8K conversion pipeline.
+
+The authentic GSM8K source contains:
+
+- 7,473 training examples.
+- 1,319 official test examples.
+
+The conversion script extracts final numerical answers and creates explicit calibration, validation and test partitions.
+
+Run:
 
 ```bash
-python3 scripts/verify_metrics.py --results results/benchmark_results.json --logs results/experiment_logs.jsonl
-python3 scripts/plot_results.py --results results/benchmark_results.json --ablations results/ablation_results.json --output results/figures
+source .venv-data/bin/activate
+
+python3 scripts/convert_gsm8k.py
+
+./build-native/cipher validate-dataset \
+  --input data/authentic/gsm8k/gsm8k_cipher.jsonl
 ```
 
-## Building with `llama.cpp` for Real GGUF Experiments
+The source files and conversion manifest are retained to support reproducibility.
 
-To run empirical experiments with local quantised GGUF models (e.g., Qwen2.5-1.5B/3B, Llama-3.2-1B/3B, Phi-3-mini in `Q4_K_M` or `Q8_0`):
+## Running an Authentic GSM8K Smoke Experiment
+
+The current smoke configuration uses Qwen2.5-1.5B-Instruct in Q4_K_M quantization.
+
+Run:
 
 ```bash
-# 1. Clone and build llama.cpp (or point LLAMACPP_DIR to an existing checkout)
-git clone https://github.com/ggml-org/llama.cpp.git external/llama.cpp
-
-# 2. Configure and build CIPHER with llama.cpp enabled
-cmake -B build -DCIPHER_ENABLE_LLAMACPP=ON -DLLAMACPP_DIR=external/llama.cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-
-# 3. Update configs/default_experiment.json:
-#    Set "inference.backend" to "llamacpp"
-#    Set "inference.model_path" to "/path/to/your-model.gguf"
-#    Point "dataset.paths" to your full GSM8K / TruthfulQA / MBPP JSONL files
-
-# 4. Execute benchmark and ablations
-./build/cipher benchmark --config configs/default_experiment.json
-./build/cipher ablate --config configs/default_experiment.json
+./build-native/cipher benchmark \
+  --config configs/qwen_gsm8k_authentic_smoke.json
 ```
 
-To use the `replay` backend (replaying recorded real LLM traces stored as JSONL for fast deterministic calibration/controller iteration), set `"inference.backend": "replay"` and specify `"inference.replay_path"`.
+A second configuration increases the generation-token limit:
 
-## CLI Reference
+```bash
+./build-native/cipher benchmark \
+  --config configs/qwen_gsm8k_authentic_smoke_128.json
+```
 
-| Command | Description |
-| :--- | :--- |
-| `cipher validate-dataset --input <path>` | Validates JSONL schema, checks duplicates/missing fields, and prints SHA-like content hash. |
-| `cipher benchmark --config <path>` | Runs all 5 methods on identical evaluation samples, exports CSV/JSON/JSONL logs, model weights, and config snapshot. |
-| `cipher ablate --config <path>` | Runs Full CIPHER plus Ablations A–G and exports `ablation_results.json`. |
-| `cipher infer --config <path> --question "<text>"` | Runs single-query adaptive inference and prints extracted features, samples, reliability, and decision. |
+The smoke experiment uses five held-out test examples. It is intended to validate the execution pipeline and inspect inference behaviour, not to establish statistically reliable performance comparisons.
+
+## Scientific Integrity and Limitations
+
+CIPHER distinguishes between synthetic development experiments and authentic benchmark evaluation.
+
+Important limitations:
+
+- The current authentic GSM8K smoke evaluation contains only five test examples.
+- Accuracy and calibration estimates from this sample are not statistically conclusive.
+- The current Qwen2.5-1.5B smoke results do not demonstrate an improvement in prediction accuracy from increasing the generation-token limit.
+- Consensus agreement does not guarantee answer correctness.
+- Distribution-shift generalisation requires larger, properly designed evaluations.
+- Synthetic dataset results must not be presented as authentic benchmark performance.
+
+No claim of state-of-the-art performance or statistically established improvement is made.
 
 ## Reproducibility
 
-Every benchmark run automatically writes:
-1. `results/experiment_config_snapshot.json` — exact resolved parameters and random seed.
-2. `results/reliability_model.json` — fitted calibration weights, feature normalisation stats, and split metadata.
-3. `results/experiment_logs.jsonl` — per-sample step-by-step adaptive decisions, signals, token counts, and latencies.
-4. `results/benchmark_results.json` and `results/benchmark_results.csv` — aggregate metrics with bootstrap 95% confidence intervals and dataset content hash.
+Benchmark runs export:
+
+- Experiment configuration snapshots.
+- Aggregate benchmark results in JSON and CSV.
+- Per-sample experiment logs.
+- Calibration model parameters and metadata.
+- Dataset content hashes.
+- Inference-call and generated-token information.
+
+These records support inspection of individual predictions and inference decisions.
+
+## Project Status
+
+**Implemented**
+- C++20 framework and llama.cpp integration.
+- Multi-signal uncertainty extraction.
+- Reliability calibration.
+- Group-aware calibration weighting.
+- Adaptive sampling and inference budgets.
+- Explicit dataset splits and leakage checks.
+- Authentic GSM8K conversion.
+- Automated unit and scientific validation tests.
+
+**Ongoing**
+- Larger authentic benchmark evaluation.
+- More rigorous distribution-shift experiments.
+- Further analysis of answer extraction and consensus limitations.
+- Research-level statistical evaluation.
+
+---
+
+**CIPHER — Exploring compute-adaptive reliability estimation for small language models.**
