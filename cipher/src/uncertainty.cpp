@@ -324,7 +324,8 @@ VerbalisedConfidenceResult UncertaintyExtractor::parse_verbalised_confidence(con
 }
 
 SemanticDisagreementFeatures UncertaintyExtractor::extract_semantic_disagreement(
-    const std::vector<std::string>& responses) const {
+    const std::vector<std::string>& responses,
+    const std::string& domain) const {
     SemanticDisagreementFeatures out;
     out.num_responses = responses.size();
     out.similarity_threshold = config_.semantic_similarity_threshold;
@@ -332,6 +333,96 @@ SemanticDisagreementFeatures UncertaintyExtractor::extract_semantic_disagreement
 
     if (responses.size() < 2) {
         // Explicit missingness when only 1 response exists
+        return out;
+    }
+
+    if (domain == "mathematics") {
+        std::vector<std::optional<double>> values;
+        values.reserve(responses.size());
+
+        for (const auto& response : responses) {
+            const std::string answer = extract_math_answer(response);
+            try {
+                size_t used = 0;
+                const double value = std::stod(answer, &used);
+                if (answer.empty() || used != answer.size() ||
+                    !std::isfinite(value)) {
+                    values.push_back(std::nullopt);
+                } else {
+                    values.push_back(value);
+                }
+            } catch (...) {
+                values.push_back(std::nullopt);
+            }
+        }
+
+        double agreement_sum = 0.0;
+        size_t pair_count = 0;
+        std::vector<double> cluster_values;
+
+        for (size_t i = 0; i < values.size(); ++i) {
+            for (size_t j = i + 1; j < values.size(); ++j) {
+                const bool same =
+                    values[i].has_value() && values[j].has_value() &&
+                    *values[i] == *values[j];
+                agreement_sum += same ? 1.0 : 0.0;
+                ++pair_count;
+            }
+        }
+
+        for (const auto& value : values) {
+            if (!value.has_value()) continue;
+
+            if (std::find(cluster_values.begin(), cluster_values.end(),
+                          *value) == cluster_values.end()) {
+                cluster_values.push_back(*value);
+            }
+        }
+
+        std::vector<size_t> counts(cluster_values.size(), 0);
+        for (const auto& value : values) {
+            if (!value.has_value()) continue;
+            auto it = std::find(cluster_values.begin(), cluster_values.end(),
+                                *value);
+            if (it != cluster_values.end()) {
+                ++counts[static_cast<size_t>(
+                    std::distance(cluster_values.begin(), it))];
+            }
+        }
+
+        const size_t invalid_count =
+            static_cast<size_t>(std::count_if(
+                values.begin(), values.end(),
+                [](const auto& v) { return !v.has_value(); }));
+
+        if (invalid_count > 0) {
+            cluster_values.push_back(
+                std::numeric_limits<double>::quiet_NaN());
+            counts.push_back(invalid_count);
+        }
+
+        const size_t max_cluster = counts.empty()
+            ? 0
+            : *std::max_element(counts.begin(), counts.end());
+
+        std::vector<double> probabilities;
+        for (size_t count : counts) {
+            probabilities.push_back(
+                static_cast<double>(count) /
+                static_cast<double>(responses.size()));
+        }
+
+        out.pairwise_disagreement =
+            pair_count == 0 ? std::nullopt
+                            : std::optional<double>(
+                                  1.0 - agreement_sum /
+                                      static_cast<double>(pair_count));
+        out.num_clusters = counts.size();
+        out.cluster_entropy = compute_shannon_entropy(probabilities);
+        out.majority_vote_ratio =
+            static_cast<double>(max_cluster) /
+            static_cast<double>(responses.size());
+
         return out;
     }
 
@@ -521,8 +612,63 @@ UncertaintyExtractor::compute_group_cross_fitted_oov(
     return result;
 }
 
-std::string UncertaintyExtractor::select_consensus_answer(const std::vector<std::string>& answers) const {
+std::string UncertaintyExtractor::select_consensus_answer(
+    const std::vector<std::string>& answers,
+    const std::string& domain) const {
     if (answers.empty()) return "";
+
+    if (domain == "mathematics") {
+        std::vector<double> values;
+        std::vector<size_t> counts;
+
+        for (const auto& answer : answers) {
+            const std::string extracted = extract_math_answer(answer);
+            if (extracted.empty()) continue;
+
+            double value;
+            try {
+                size_t used = 0;
+                value = std::stod(extracted, &used);
+                if (used != extracted.size() || !std::isfinite(value)) {
+                    continue;
+                }
+            } catch (...) {
+                continue;
+            }
+
+            auto it = std::find(values.begin(), values.end(), value);
+            if (it == values.end()) {
+                values.push_back(value);
+                counts.push_back(1);
+            } else {
+                ++counts[static_cast<size_t>(
+                    std::distance(values.begin(), it))];
+            }
+        }
+
+        if (values.empty()) return "";
+
+        const size_t max_count =
+            *std::max_element(counts.begin(), counts.end());
+
+        size_t winner = values.size();
+        size_t winners = 0;
+
+        for (size_t i = 0; i < counts.size(); ++i) {
+            if (counts[i] == max_count) {
+                winner = i;
+                ++winners;
+            }
+        }
+
+        // Tied numerical modes are ambiguous: abstain.
+        if (winners != 1) return "";
+
+        std::ostringstream result;
+        result << std::setprecision(15) << values[winner];
+        return result.str();
+    }
+
     if (answers.size() == 1) return answers.front();
 
     std::vector<std::string> norms;

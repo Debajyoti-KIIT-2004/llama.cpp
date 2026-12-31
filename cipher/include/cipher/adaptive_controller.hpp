@@ -45,7 +45,8 @@ struct SampleEvaluationRecord {
     std::string method_name;
 
     std::string prediction;
-    std::string reference_answer;
+  std::vector<std::string> raw_generations;
+  std::string reference_answer;
     bool is_correct = false;
 
     double confidence_score = 0.0; // Estimated P(correct | x) in [0, 1]

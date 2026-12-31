@@ -6,53 +6,80 @@
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
-
+#include <unordered_map>
 namespace cipher {
 
 // ============================================================================
 // FeatureScaler
 // ============================================================================
-void FeatureScaler::fit(const std::vector<std::vector<std::optional<double>>>& X) {
+
+void FeatureScaler::fit(
+    const std::vector<std::vector<std::optional<double>>>& X,
+    const std::vector<double>& sample_weights) {
+
     if (X.empty()) {
         throw std::invalid_argument("FeatureScaler::fit called on empty dataset");
     }
+
+    if (!sample_weights.empty() && sample_weights.size() != X.size()) {
+        throw std::invalid_argument("FeatureScaler weight count mismatch");
+    }
+
     size_t d = X.front().size();
+
     means.assign(d, 0.0);
     stds.assign(d, 1.0);
     active.assign(d, false);
 
     for (size_t j = 0; j < d; ++j) {
-        double sum = 0.0;
-        size_t count = 0;
-        for (const auto& row : X) {
-            if (j < row.size() && row[j].has_value() && std::isfinite(*row[j])) {
-                sum += *row[j];
-                count++;
+        double weighted_sum = 0.0;
+        double total_weight = 0.0;
+
+        for (size_t i = 0; i < X.size(); ++i) {
+            if (j >= X[i].size() ||
+                !X[i][j].has_value() ||
+                !std::isfinite(*X[i][j])) {
+                continue;
             }
+
+            double weight = sample_weights.empty() ? 1.0 : sample_weights[i];
+
+            if (!std::isfinite(weight) || weight < 0.0) {
+                throw std::invalid_argument("Invalid scaler sample weight");
+            }
+
+            weighted_sum += weight * *X[i][j];
+            total_weight += weight;
         }
-        if (count == 0) {
-            active[j] = false;
-            means[j] = 0.0;
-            stds[j] = 1.0;
+
+        if (total_weight <= 0.0) {
             continue;
         }
-        active[j] = true;
-        double mean = sum / static_cast<double>(count);
-        means[j] = mean;
 
-        double sq = 0.0;
-        for (const auto& row : X) {
-            if (j < row.size() && row[j].has_value() && std::isfinite(*row[j])) {
-                double diff = *row[j] - mean;
-                sq += diff * diff;
+        active[j] = true;
+        means[j] = weighted_sum / total_weight;
+
+        double weighted_sq = 0.0;
+
+        for (size_t i = 0; i < X.size(); ++i) {
+            if (j >= X[i].size() ||
+                !X[i][j].has_value() ||
+                !std::isfinite(*X[i][j])) {
+                continue;
             }
+
+            double weight = sample_weights.empty() ? 1.0 : sample_weights[i];
+            double diff = *X[i][j] - means[j];
+
+            weighted_sq += weight * diff * diff;
         }
-        double sd = std::sqrt(sq / static_cast<double>(count));
+
+        double sd = std::sqrt(weighted_sq / total_weight);
         stds[j] = (sd > 1e-8) ? sd : 1.0;
     }
+
     fitted = true;
 }
-
 std::vector<double> FeatureScaler::transform(const std::vector<std::optional<double>>& x) const {
     if (!fitted) throw std::logic_error("FeatureScaler::transform called before fit");
     size_t d = means.size();
@@ -187,38 +214,71 @@ double ReliabilityEstimator::sigmoid(double z) {
     return ez / (1.0 + ez);
 }
 
-double ReliabilityEstimator::compute_log_loss(const std::vector<std::vector<double>>& X,
-                                              const std::vector<double>& y,
-                                              const std::vector<double>& w,
-                                              double b) {
+
+double ReliabilityEstimator::compute_log_loss(
+    const std::vector<std::vector<double>>& X,
+    const std::vector<double>& y,
+    const std::vector<double>& sample_weights,
+    const std::vector<double>& w,
+    double b) {
+
     if (X.empty()) return 0.0;
+
     double loss = 0.0;
+    double total_weight = 0.0;
     constexpr double kEps = 1e-12;
+
     for (size_t i = 0; i < X.size(); ++i) {
         double z = b;
-        for (size_t j = 0; j < w.size(); ++j) z += w[j] * X[i][j];
+
+        for (size_t j = 0; j < w.size(); ++j) {
+            z += w[j] * X[i][j];
+        }
+
         double p = std::clamp(sigmoid(z), kEps, 1.0 - kEps);
-        loss -= y[i] * std::log(p) + (1.0 - y[i]) * std::log(1.0 - p);
+        double weight = sample_weights[i];
+
+        loss -= weight * (
+            y[i] * std::log(p) +
+            (1.0 - y[i]) * std::log(1.0 - p)
+        );
+
+        total_weight += weight;
     }
-    return loss / static_cast<double>(X.size());
+
+    return total_weight > 0.0 ? loss / total_weight : 0.0;
 }
 
-void ReliabilityEstimator::fit_logistic_with_l2(const std::vector<std::vector<double>>& X,
-                                                const std::vector<double>& y,
-                                                double l2_lambda,
-                                                std::vector<double>& out_w,
-                                                double& out_b) const {
+void ReliabilityEstimator::fit_logistic_with_l2(
+    const std::vector<std::vector<double>>& X,
+    const std::vector<double>& y,
+    const std::vector<double>& sample_weights,
+    double l2_lambda,
+    std::vector<double>& out_w,
+    double& out_b) const {
+
     size_t n = X.size();
     size_t d = X.front().size();
+
     out_w.assign(d, 0.0);
 
-    // Initialize bias to log-odds of empirical base rate
-    double pos = std::accumulate(y.begin(), y.end(), 0.0);
-    double rate = std::clamp((pos + 0.5) / (static_cast<double>(n) + 1.0), 1e-4, 1.0 - 1e-4);
+    double weighted_positive = 0.0;
+    double total_weight = 0.0;
+
+    for (size_t i = 0; i < n; ++i) {
+        weighted_positive += sample_weights[i] * y[i];
+        total_weight += sample_weights[i];
+    }
+
+    double rate = std::clamp(
+        (weighted_positive + 0.5) / (total_weight + 1.0),
+        1e-4, 1.0 - 1e-4
+    );
+
     out_b = std::log(rate / (1.0 - rate));
 
     double lr = config_.learning_rate;
-    double inv_n = 1.0 / static_cast<double>(n);
+    double inv_weight = 1.0 / total_weight;
 
     for (int iter = 0; iter < config_.max_iterations; ++iter) {
         std::vector<double> grad_w(d, 0.0);
@@ -226,19 +286,28 @@ void ReliabilityEstimator::fit_logistic_with_l2(const std::vector<std::vector<do
 
         for (size_t i = 0; i < n; ++i) {
             double z = out_b;
-            for (size_t j = 0; j < d; ++j) z += out_w[j] * X[i][j];
-            double err = sigmoid(z) - y[i];
-            grad_b += err;
+
             for (size_t j = 0; j < d; ++j) {
-                grad_w[j] += err * X[i][j];
+                z += out_w[j] * X[i][j];
+            }
+
+            double err = sigmoid(z) - y[i];
+            double weighted_err = sample_weights[i] * err;
+
+            grad_b += weighted_err;
+
+            for (size_t j = 0; j < d; ++j) {
+                grad_w[j] += weighted_err * X[i][j];
             }
         }
 
-        double max_step = std::abs(grad_b * inv_n);
-        out_b -= lr * grad_b * inv_n;
+        double max_step = std::abs(grad_b * inv_weight);
+        out_b -= lr * grad_b * inv_weight;
 
         for (size_t j = 0; j < d; ++j) {
-            double g = grad_w[j] * inv_n + l2_lambda * out_w[j] * inv_n;
+            double g = grad_w[j] * inv_weight
+                     + l2_lambda * out_w[j] * inv_weight;
+
             out_w[j] -= lr * g;
             max_step = std::max(max_step, std::abs(g));
         }
@@ -246,6 +315,8 @@ void ReliabilityEstimator::fit_logistic_with_l2(const std::vector<std::vector<do
         if (max_step < config_.tolerance) break;
     }
 }
+
+
 
 void ReliabilityEstimator::fit(const std::vector<CalibrationExample>& calibration_data,
                                const std::vector<CalibrationExample>& validation_data,
@@ -269,7 +340,35 @@ void ReliabilityEstimator::fit(const std::vector<CalibrationExample>& calibratio
     }
 
     single_feature_index_ = single_feature_index;
+    auto calculate_group_weights = [](
+    const std::vector<CalibrationExample>& examples) {
 
+    std::unordered_map<std::string, size_t> group_counts;
+
+    for (const auto& ex : examples) {
+        const std::string& key =
+            ex.group_id.empty() ? ex.sample_id : ex.group_id;
+
+        group_counts[key]++;
+    }
+
+    std::vector<double> weights;
+    weights.reserve(examples.size());
+
+    for (const auto& ex : examples) {
+        const std::string& key =
+            ex.group_id.empty() ? ex.sample_id : ex.group_id;
+
+        weights.push_back(
+            1.0 / static_cast<double>(group_counts.at(key))
+        );
+    }
+
+    return weights;
+};
+
+const auto cal_weights = calculate_group_weights(calibration_data);
+const auto val_weights = calculate_group_weights(validation_data);
     std::vector<std::vector<std::optional<double>>> raw_X;
     std::vector<double> y;
     raw_X.reserve(calibration_data.size());
@@ -280,8 +379,8 @@ void ReliabilityEstimator::fit(const std::vector<CalibrationExample>& calibratio
         y.push_back(ex.is_correct ? 1.0 : 0.0);
     }
 
-    scaler_.fit(raw_X);
-
+    //scaler_.fit(raw_X);
+scaler_.fit(raw_X, cal_weights);
     std::vector<std::vector<double>> X_cal;
     X_cal.reserve(raw_X.size());
     for (const auto& row : raw_X) {
@@ -340,11 +439,13 @@ void ReliabilityEstimator::fit(const std::vector<CalibrationExample>& calibratio
     for (double l2 : grid) {
         std::vector<double> cand_w;
         double cand_b = 0.0;
-        fit_logistic_with_l2(X_cal, y, l2, cand_w, cand_b);
+        fit_logistic_with_l2(
+    X_cal, y, cal_weights, l2, cand_w, cand_b
+);
 
-        double eval_loss = X_val.empty()
-                               ? compute_log_loss(X_cal, y, cand_w, cand_b)
-                               : compute_log_loss(X_val, y_val, cand_w, cand_b);
+double eval_loss = X_val.empty()
+    ? compute_log_loss(X_cal, y, cal_weights, cand_w, cand_b)
+    : compute_log_loss(X_val, y_val, val_weights, cand_w, cand_b);
         if (eval_loss < best_loss) {
             best_loss = eval_loss;
             best_w = std::move(cand_w);

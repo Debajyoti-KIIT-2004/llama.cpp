@@ -179,6 +179,44 @@ DatasetSplits DatasetManager::create_splits(const std::vector<Sample>& samples,
 
     return splits;
 }
+DatasetSplits DatasetManager::create_explicit_splits(
+    const std::vector<Sample>& samples) {
+
+    DatasetSplits splits;
+
+    for (const auto& sample : samples) {
+        if (sample.id.empty() || sample.base_id.empty()) {
+            throw std::invalid_argument(
+                "Explicit split requires non-empty id and base_id");
+        }
+
+        if (sample.split == "calibration") {
+            splits.calibration.push_back(sample);
+        } else if (sample.split == "validation") {
+            splits.validation.push_back(sample);
+        } else if (sample.split == "test") {
+            splits.test.push_back(sample);
+        } else {
+            throw std::invalid_argument(
+                "Invalid or missing explicit split label for sample: " +
+                sample.id);
+        }
+    }
+
+    if (splits.calibration.empty() ||
+        splits.validation.empty() ||
+        splits.test.empty()) {
+        throw std::invalid_argument(
+            "Explicit splits must contain calibration, validation, and test samples");
+    }
+
+    if (!verify_no_leakage(splits)) {
+        throw std::invalid_argument(
+            "Explicit dataset splits contain ID or base_id leakage");
+    }
+
+    return splits;
+}
 
 std::string DatasetManager::compute_dataset_hash(const std::vector<Sample>& samples) {
     uint64_t hash = 14695981039346656037ULL;
@@ -200,25 +238,34 @@ std::string DatasetManager::compute_dataset_hash(const std::vector<Sample>& samp
 }
 
 bool DatasetManager::verify_no_leakage(const DatasetSplits& splits) {
-    std::unordered_set<std::string> train_ids;
-    std::unordered_set<std::string> train_base_ids;
+    auto has_overlap = [](
+        const std::vector<Sample>& a,
+        const std::vector<Sample>& b) {
 
-    auto register_non_test = [&](const std::vector<Sample>& vec) {
-        for (const auto& s : vec) {
-            train_ids.insert(s.id);
-            train_base_ids.insert(s.base_id.empty() ? s.id : s.base_id);
+        std::unordered_set<std::string> ids;
+        std::unordered_set<std::string> base_ids;
+
+        for (const auto& s : a) {
+            ids.insert(s.id);
+            base_ids.insert(s.base_id.empty() ? s.id : s.base_id);
         }
+
+        for (const auto& s : b) {
+            const std::string base_id =
+                s.base_id.empty() ? s.id : s.base_id;
+
+            if (ids.count(s.id) > 0 ||
+                base_ids.count(base_id) > 0) {
+                return true;
+            }
+        }
+
+        return false;
     };
 
-    register_non_test(splits.calibration);
-    register_non_test(splits.validation);
-
-    for (const auto& s : splits.test) {
-        if (train_ids.count(s.id) > 0) return false;
-        std::string bid = s.base_id.empty() ? s.id : s.base_id;
-        if (train_base_ids.count(bid) > 0) return false;
-    }
-    return true;
+    return !has_overlap(splits.calibration, splits.validation) &&
+           !has_overlap(splits.calibration, splits.test) &&
+           !has_overlap(splits.validation, splits.test);
 }
 
 } // namespace cipher

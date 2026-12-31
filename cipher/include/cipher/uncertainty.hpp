@@ -113,7 +113,9 @@ public:
     static VerbalisedConfidenceResult parse_verbalised_confidence(const std::string& raw_text);
 
     // FR-03.3: Compute semantic disagreement across multiple candidate responses
-    SemanticDisagreementFeatures extract_semantic_disagreement(const std::vector<std::string>& responses) const;
+    SemanticDisagreementFeatures extract_semantic_disagreement(
+        const std::vector<std::string>& responses,
+        const std::string& domain = "") const;
 
     // FR-03.4: Compute shift indicator features relative to fitted calibration distribution
     ShiftIndicatorFeatures extract_shift_indicators(const Sample& sample) const;
@@ -129,7 +131,9 @@ static std::vector<std::optional<double>> compute_group_cross_fitted_oov(
     const std::vector<Sample>& samples,
     size_t max_folds = 5);
     // Convenience: majority answer selection among semantic clusters
-    std::string select_consensus_answer(const std::vector<std::string>& answers) const;
+    std::string select_consensus_answer(
+        const std::vector<std::string>& answers,
+        const std::string& domain = "") const;
 
 private:
     FeatureConfig config_;

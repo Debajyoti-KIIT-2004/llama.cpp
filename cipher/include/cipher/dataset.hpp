@@ -45,8 +45,11 @@ public:
                                        double calibration_ratio,
                                        double validation_ratio,
                                        uint64_t seed);
-
-    // Deterministic content hash (FNV-1a 64-bit hex) for reproducibility tracking (FR-10)
+//static DatasetSplits create_explicit_splits(const std::vector<Sample>& samples);
+    // Use pre-assigned calibration, validation, and test partitions.
+    static DatasetSplits create_explicit_splits(
+        const std::vector<Sample>& samples);
+  // Deterministic content hash (FNV-1a 64-bit hex) for reproducibility tracking (FR-10)
     static std::string compute_dataset_hash(const std::vector<Sample>& samples);
 
     // Verify zero ID and base_id overlap between calibration/validation and test sets

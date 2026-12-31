@@ -1,0 +1,22 @@
+{
+  "dataset": "GSM8K",
+  "source": "openai/gsm8k",
+  "seed": 42,
+  "calibration_ratio": 0.8,
+  "source_sha256": {
+    "gsm8k_train.parquet": "ea82612ea9582142387730c793eb67d3b12849002bc0b7fa6f8efafa7351419d",
+    "gsm8k_test.parquet": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59"
+  },
+  "source_rows": {
+    "train": 7473,
+    "test": 1319
+  },
+  "output_records": 8792,
+  "split_counts": {
+    "calibration": 5978,
+    "validation": 1495,
+    "test": 1319
+  },
+  "answer_extraction": "Numeric value following ####",
+  "output_file": "data/authentic/gsm8k/gsm8k_cipher.jsonl"
+}

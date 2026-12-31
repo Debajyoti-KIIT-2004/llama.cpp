@@ -24,7 +24,9 @@ ExperimentConfig ExperimentConfig::from_json(const Json& j) {
     cfg.validation_ratio = j.value_or<double>("validation_ratio", cfg.validation_ratio);
     cfg.test_ratio = j.value_or<double>("test_ratio", cfg.test_ratio);
     cfg.split_seed = static_cast<uint64_t>(j.value_or<int64_t>("split_seed", static_cast<int64_t>(cfg.split_seed)));
-    cfg.bootstrap_samples = j.value_or<int>("bootstrap_samples", cfg.bootstrap_samples);
+cfg.explicit_splits = j.value_or<bool>(
+    "explicit_splits", cfg.explicit_splits);
+cfg.bootstrap_samples = j.value_or<int>("bootstrap_samples", cfg.bootstrap_samples);
     cfg.output_dir = j.value_or<std::string>("output_dir", cfg.output_dir);
 
     if (j.contains("dataset_paths") && j.at("dataset_paths").is_array()) {
@@ -102,7 +104,7 @@ ExperimentConfig ExperimentConfig::from_json(const Json& j) {
         cfg.features.embedding_backend = f.value_or<std::string>("embedding_backend", cfg.features.embedding_backend);
         cfg.features.embedding_model_version = f.value_or<std::string>("embedding_model_version", cfg.features.embedding_model_version);
     }
-    
+
    if (cfg.adaptive.max_samples < 1) {
         throw std::invalid_argument(
             "adaptive.max_samples must be >= 1");
@@ -128,7 +130,8 @@ Json ExperimentConfig::to_json() const {
     j["validation_ratio"] = validation_ratio;
     j["test_ratio"] = test_ratio;
     j["split_seed"] = static_cast<int64_t>(split_seed);
-    j["bootstrap_samples"] = bootstrap_samples;
+j["explicit_splits"] = explicit_splits;
+j["bootstrap_samples"] = bootstrap_samples;
     j["output_dir"] = output_dir;
 
     Json inf = Json::object();

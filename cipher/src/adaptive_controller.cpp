@@ -26,8 +26,16 @@ Json SampleEvaluationRecord::to_json() const {
     j["domain"] = domain;
     j["shift_type"] = shift_type;
     j["method"] = method_name;
-    j["prediction"] = prediction;
-    j["reference_answer"] = reference_answer;
+     j["prediction"] = prediction;
+   //j["raw_generations"] = raw_generations;
+Json raw_generations_json = Json::array();
+
+for (const auto& response : raw_generations) {
+    raw_generations_json.push_back(response);
+}
+
+j["raw_generations"] = std::move(raw_generations_json);
+j["reference_answer"] = reference_answer;
     j["is_correct"] = is_correct;
     j["confidence_score"] = confidence_score;
     j["decision"] = to_string(decision);
@@ -140,7 +148,10 @@ SampleEvaluationRecord AdaptiveSamplingController::evaluate_sample(
         gp.seed = base_seed + static_cast<uint64_t>(step * 1009);
 
         GenerationResult gen = backend.generate(qa_prompt, gp, &sample);
-        rec.inference_calls++;
+if (gen.success) {
+    rec.raw_generations.push_back(gen.text);
+}
+rec.inference_calls++;
         rec.generated_tokens += gen.generated_tokens;
         rec.total_latency_ms += gen.latency_ms;
 
@@ -272,7 +283,7 @@ SampleEvaluationRecord AdaptiveSamplingController::evaluate_sample(
     }
 
     // Select final consensus prediction
-    rec.prediction = extractor.select_consensus_answer(candidate_answers);
+    rec.prediction = extractor.select_consensus_answer(candidate_answers, sample.domain);
     rec.is_correct = evaluate_answer_correctness(rec.prediction, sample.reference_answer, sample.domain);
 
     // Final reliability score according to method

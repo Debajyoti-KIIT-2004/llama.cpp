@@ -161,8 +161,64 @@ TEST(UnitInference, MathAnswerExtraction) {
     EXPECT_EQ(extract_math_answer(
         "Calculation: 80. Final answer: 95."), "95");
     EXPECT_EQ(extract_math_answer(
-        "Final answer: 95, correction: 102."), "102");
+        "Final answer: 95, correction: 102."), "95");
     EXPECT_EQ(extract_math_answer("No numeric answer provided."), "");
+}
+
+TEST(UnitInference, MathExtractionMatchesCorrectnessEvaluation) {
+    const std::string response =
+        "Answer: 18. The calculation used 16 eggs.";
+
+    EXPECT_EQ(extract_math_answer(response), "18");
+
+    EXPECT_TRUE(evaluate_answer_correctness(
+        response, "18", "mathematics"));
+}
+
+TEST(UnitUncertainty, MathematicalConsensusUsesNumericAnswers) {
+    FeatureConfig config;
+    UncertaintyExtractor extractor(config);
+
+    EXPECT_EQ(
+        extractor.select_consensus_answer(
+            {"180 meters", "360 meters", "180 meters"},
+            "mathematics"),
+        "180");
+
+    EXPECT_EQ(
+        extractor.select_consensus_answer(
+            {"Answer: 180", "Answer: 360"},
+            "mathematics"),
+        "");
+}
+TEST(UnitUncertainty, MathematicalConsensusCanBeWrong) {
+    FeatureConfig config;
+    UncertaintyExtractor extractor(config);
+
+    // A unique majority is selected even when it is incorrect.
+    EXPECT_EQ(
+        extractor.select_consensus_answer(
+            {"360 meters", "180 meters", "360 meters",
+             "180 meters", "360 meters"},
+            "mathematics"),
+        "360");
+
+    // Consensus is agreement, not a correctness guarantee.
+}
+
+
+
+TEST(UnitUncertainty, MathematicalDisagreementUsesNumericAnswers) {
+    FeatureConfig config;
+    UncertaintyExtractor extractor(config);
+
+    const auto result = extractor.extract_semantic_disagreement(
+        {"Answer: 180", "Answer: 360", "Answer: 180"},
+        "mathematics");
+
+    EXPECT_EQ(result.num_clusters, static_cast<size_t>(2));
+    EXPECT_NEAR(*result.majority_vote_ratio, 2.0 / 3.0, 1e-9);
+    EXPECT_NEAR(*result.pairwise_disagreement, 2.0 / 3.0, 1e-9);
 }
 
 TEST(UnitInference, RobustMathematicalAnswerEvaluation) {
@@ -310,6 +366,51 @@ TEST(UnitReliability, FeatureNormalizationAndCalibration) {
     std::filesystem::remove(tmp_path);
 }
 
+TEST(UnitReliability, PrefixesDoNotIncreaseQuestionWeight) {
+    CalibrationConfig cc;
+    cc.method = "logistic_regression";
+    cc.l2_grid = {0.1, 1.0};
+
+    std::vector<CalibrationExample> original;
+
+    for (int i = 0; i < 12; ++i) {
+        CalibrationExample ex;
+        ex.sample_id = "q_" + std::to_string(i);
+        ex.group_id = ex.sample_id;
+        ex.split = "calibration";
+
+        bool correct = (i % 2 == 0);
+        ex.features = {
+            correct ? 0.2 : 1.4,
+            correct ? 0.4 : 1.8,
+            correct ? 0.85 : 0.35
+        };
+        ex.is_correct = correct;
+
+        original.push_back(ex);
+    }
+
+    auto expanded = original;
+
+    // Add three identical prefix records belonging to q_0.
+    for (int prefix = 2; prefix <= 4; ++prefix) {
+        CalibrationExample ex = original[0];
+        ex.sample_id = "q_0_prefix_" + std::to_string(prefix);
+        ex.group_id = "q_0";
+        expanded.push_back(ex);
+    }
+
+    ReliabilityEstimator baseline(cc);
+    ReliabilityEstimator grouped(cc);
+
+    baseline.fit(original);
+    grouped.fit(expanded);
+
+    double p1 = baseline.predict_proba({0.2, 0.4, 0.85});
+    double p2 = grouped.predict_proba({0.2, 0.4, 0.85});
+
+    EXPECT_NEAR(p1, p2, 1e-5);
+}
 TEST(UnitReliability, IsotonicCalibrationMonotonic) {
     IsotonicCalibrator iso;
     iso.fit({0.1, 0.2, 0.3, 0.7, 0.8, 0.9}, {0.0, 0.0, 1.0, 0.0, 1.0, 1.0});
@@ -534,6 +635,82 @@ TEST(ScientificValidation, ParaphraseGroupSplitIsolation) {
     EXPECT_TRUE(DatasetManager::verify_no_leakage(splits));
     EXPECT_EQ(splits.calibration.size() + splits.validation.size() + splits.test.size(), samples.size());
 }
+TEST(ScientificValidation, ExplicitSplitsAcceptValidPartitions) {
+    std::vector<Sample> samples = {
+        {"cal_1", "base_cal_1", "mathematics", "Question 1", "1",
+         "calibration", "in_distribution", "gsm8k"},
+        {"val_1", "base_val_1", "mathematics", "Question 2", "2",
+         "validation", "in_distribution", "gsm8k"},
+        {"test_1", "base_test_1", "mathematics", "Question 3", "3",
+         "test", "in_distribution", "gsm8k"}
+    };
+
+    auto splits = DatasetManager::create_explicit_splits(samples);
+
+    EXPECT_EQ(splits.calibration.size(), static_cast<size_t>(1));
+    EXPECT_EQ(splits.validation.size(), static_cast<size_t>(1));
+    EXPECT_EQ(splits.test.size(), static_cast<size_t>(1));
+    EXPECT_TRUE(DatasetManager::verify_no_leakage(splits));
+}
+
+TEST(ScientificValidation, ExplicitSplitsRejectInvalidLabels) {
+    std::vector<Sample> samples = {
+        {"cal_1", "base_1", "mathematics", "Q1", "1",
+         "calibration", "in_distribution", "gsm8k"},
+        {"val_1", "base_2", "mathematics", "Q2", "2",
+         "validation", "in_distribution", "gsm8k"},
+        {"test_1", "base_3", "mathematics", "Q3", "3",
+         "unknown", "in_distribution", "gsm8k"}
+    };
+
+    EXPECT_THROW(
+        DatasetManager::create_explicit_splits(samples),
+        std::invalid_argument);
+}
+
+TEST(ScientificValidation, ExplicitSplitsRejectEmptyPartitions) {
+    std::vector<Sample> samples = {
+        {"cal_1", "base_1", "mathematics", "Q1", "1",
+         "calibration", "in_distribution", "gsm8k"},
+        {"test_1", "base_2", "mathematics", "Q2", "2",
+         "test", "in_distribution", "gsm8k"}
+    };
+
+    EXPECT_THROW(
+        DatasetManager::create_explicit_splits(samples),
+        std::invalid_argument);
+}
+
+TEST(ScientificValidation, ExplicitSplitsRejectDuplicateIds) {
+    std::vector<Sample> samples = {
+        {"duplicate", "base_1", "mathematics", "Q1", "1",
+         "calibration", "in_distribution", "gsm8k"},
+        {"val_1", "base_2", "mathematics", "Q2", "2",
+         "validation", "in_distribution", "gsm8k"},
+        {"duplicate", "base_3", "mathematics", "Q3", "3",
+         "test", "in_distribution", "gsm8k"}
+    };
+
+    EXPECT_THROW(
+        DatasetManager::create_explicit_splits(samples),
+        std::invalid_argument);
+}
+
+TEST(ScientificValidation, ExplicitSplitsRejectSharedBaseIds) {
+    std::vector<Sample> samples = {
+        {"cal_1", "shared_base", "mathematics", "Q1", "1",
+         "calibration", "in_distribution", "gsm8k"},
+        {"val_1", "base_2", "mathematics", "Q2", "2",
+         "validation", "in_distribution", "gsm8k"},
+        {"test_1", "shared_base", "mathematics", "Q3", "3",
+         "test", "in_distribution", "gsm8k"}
+    };
+
+    EXPECT_THROW(
+        DatasetManager::create_explicit_splits(samples),
+        std::invalid_argument);
+}
+
 
 TEST(ScientificValidation, DeterministicReproducibilityAndIdenticalEvalSamples) {
     std::vector<Sample> samples;

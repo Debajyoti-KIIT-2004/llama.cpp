@@ -72,7 +72,8 @@ struct ExperimentConfig {
     double validation_ratio = 0.15;
     double test_ratio = 0.45;
     uint64_t split_seed = 42;
-    int bootstrap_samples = 500;
+   bool explicit_splits = false;
+int bootstrap_samples = 500;
     std::string output_dir = "results";
 
     InferenceConfig inference;

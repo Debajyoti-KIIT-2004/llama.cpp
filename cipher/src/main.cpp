@@ -116,8 +116,15 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::string dhash = cipher::DatasetManager::compute_dataset_hash(samples);
-            auto splits = cipher::DatasetManager::create_splits(
-                samples, cfg.calibration_ratio, cfg.validation_ratio, cfg.split_seed);
+            //auto splits = cipher::DatasetManager::create_splits(samples, cfg.calibration_ratio, cfg.validation_ratio, cfg.split_seed);
+            cipher::DatasetSplits splits;
+
+if (cfg.explicit_splits) {
+    splits = cipher::DatasetManager::create_explicit_splits(samples);
+} else {
+    splits = cipher::DatasetManager::create_splits(
+        samples, cfg.calibration_ratio, cfg.validation_ratio, cfg.split_seed);
+}
 
             if (!cipher::DatasetManager::verify_no_leakage(splits)) {
                 std::cerr << "Error: Split leakage detected.\n";

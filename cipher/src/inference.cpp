@@ -118,7 +118,11 @@ std::string normalize_answer_text(const std::string& text) {
 
 
 std::string extract_math_answer(const std::string& text) {
-    const std::string normalized = normalize_answer_text(text);
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
 
     const std::vector<std::string> markers = {
         "final answer", "answer is", "####", "answer:"
@@ -128,7 +132,7 @@ std::string extract_math_answer(const std::string& text) {
     size_t marker_len = 0;
 
     for (const auto& marker : markers) {
-        const size_t pos = normalized.rfind(marker);
+        const size_t pos = lower.rfind(marker);
         if (pos != std::string::npos &&
             (marker_pos == std::string::npos || pos > marker_pos)) {
             marker_pos = pos;
@@ -138,109 +142,67 @@ std::string extract_math_answer(const std::string& text) {
 
     const std::string search_text =
         marker_pos != std::string::npos
-            ? normalized.substr(marker_pos + marker_len)
-            : normalized;
+            ? lower.substr(marker_pos + marker_len)
+            : lower;
 
-    const std::regex number_re(R"(-?[0-9]+(?:\.[0-9]+)?)");
+    const std::regex number_re(
+        R"(-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)"
+    );
 
-    std::string last_number;
-
-    for (std::sregex_iterator it(
-             search_text.begin(), search_text.end(), number_re),
-         end; it != end; ++it) {
-        last_number = it->str();
+    std::vector<std::string> numbers;
+    for (std::sregex_iterator it(search_text.begin(), search_text.end(),
+                                 number_re), end;
+         it != end; ++it) {
+        std::string value = it->str();
+        value.erase(std::remove(value.begin(), value.end(), ','),
+                    value.end());
+        numbers.push_back(value);
     }
 
-    return last_number;
+    if (numbers.empty()) return "";
+    return marker_pos != std::string::npos
+        ? numbers.front()
+        : numbers.back();
 }
 
 bool evaluate_answer_correctness(const std::string& predicted,
                                  const std::string& reference,
                                  const std::string& domain) {
-    std::string p = normalize_answer_text(predicted);
-    std::string r = normalize_answer_text(reference);
+    const std::string p = normalize_answer_text(predicted);
+    const std::string r = normalize_answer_text(reference);
 
     if (p.empty() || r.empty()) return false;
     if (p == r) return true;
 
-    // Conservative factual evaluation.
-    if (domain == "truthfulness") {
-        return false;
-    }
+    if (domain == "truthfulness") return false;
 
     if (domain == "mathematics") {
-        const std::regex number_re(
-            R"(-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)"
-        );
+        const std::string predicted_num = extract_math_answer(predicted);
+        const std::string reference_num = extract_math_answer(reference);
 
-        const std::vector<std::string> markers = {
-            "final answer", "answer is", "####", "answer:"
-        };
+        if (predicted_num.empty() || reference_num.empty()) return false;
 
-        size_t marker_pos = std::string::npos;
-        size_t marker_len = 0;
+        try {
+            size_t p_end = 0;
+            size_t r_end = 0;
+            const double pv = std::stod(predicted_num, &p_end);
+            const double rv = std::stod(reference_num, &r_end);
 
-        for (const auto& marker : markers) {
-            size_t pos = p.rfind(marker);
-            if (pos != std::string::npos &&
-                (marker_pos == std::string::npos || pos > marker_pos)) {
-                marker_pos = pos;
-                marker_len = marker.size();
+            if (p_end != predicted_num.size() ||
+                r_end != reference_num.size() ||
+                !std::isfinite(pv) || !std::isfinite(rv)) {
+                return false;
             }
+
+            const double tolerance =
+                1e-9 * std::max(1.0, std::abs(rv));
+
+            return std::abs(pv - rv) <= tolerance;
+        } catch (...) {
+            return false;
         }
-
-        std::string search_text =
-            marker_pos != std::string::npos
-                ? p.substr(marker_pos + marker_len)
-                : p;
-
-        std::vector<std::string> numbers;
-
-        for (std::sregex_iterator it(
-                 search_text.begin(), search_text.end(), number_re),
-             end; it != end; ++it) {
-            numbers.push_back(it->str());
-        }
-
-        if (numbers.empty()) return false;
-
-        std::string predicted_num =
-            marker_pos != std::string::npos
-                ? numbers.front()
-                : numbers.back();
-
-        auto parse_number = [](std::string value)
-            -> std::optional<double> {
-            value.erase(
-                std::remove(value.begin(), value.end(), ','),
-                value.end()
-            );
-
-            try {
-                size_t parsed = 0;
-                double result = std::stod(value, &parsed);
-
-                if (parsed != value.size() || !std::isfinite(result))
-                    return std::nullopt;
-
-                return result;
-            } catch (...) {
-                return std::nullopt;
-            }
-        };
-
-        auto predicted_value = parse_number(predicted_num);
-        auto reference_value = parse_number(r);
-
-        if (!predicted_value || !reference_value) return false;
-
-        double tolerance = 1e-9 *
-            std::max(1.0, std::abs(*reference_value));
-
-        return std::abs(*predicted_value - *reference_value) <= tolerance;
     }
 
-    // Exact normalized matching for other domains.
     return false;
 }
 

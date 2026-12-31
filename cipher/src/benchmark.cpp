@@ -533,7 +533,7 @@ namespace {
 
 
 
- 
+
 // Helper: collect calibration & validation features for fitting single-step & multi-step estimators
 void collect_calibration_examples(const std::vector<Sample>& samples,
                                   InferenceBackend& backend,
@@ -552,12 +552,12 @@ void collect_calibration_examples(const std::vector<Sample>& samples,
     multi_step_out.clear();
     //int n_multi = std::max(2, std::min(adaptive_cfg.max_samples, adaptive_cfg.max_call_budget));
     //int n_multi = std::clamp(adaptive_cfg.calibration_samples_per_question, 1,adaptive_cfg.max_samples);
-    int n_multi = adaptive_cfg.calibration_samples_per_question;    
+    int n_multi = adaptive_cfg.calibration_samples_per_question;
     std::vector<std::optional<double>> cross_fitted_oov;
 
     if (cross_fit_oov && feat_cfg.use_shift_indicators) {
         //cross_fitted_oov = compute_cross_fitted_oov(samples);
-cross_fitted_oov =UncertaintyExtractor::compute_group_cross_fitted_oov(samples);    
+cross_fitted_oov =UncertaintyExtractor::compute_group_cross_fitted_oov(samples);
 }
 
 for (size_t idx = 0; idx < samples.size(); ++idx) {
@@ -612,7 +612,8 @@ for (size_t idx = 0; idx < samples.size(); ++idx) {
 
                 CalibrationExample ex1;
                 ex1.sample_id = s.id;
-                ex1.split = s.split;
+ex1.group_id = s.id;
+ex1.split = s.split;
                 ex1.features = fv.to_optional_vector(feat_cfg);
 if (cross_fit_oov && ex1.features.size() > 7) {
     ex1.features[7] = cross_fitted_oov[idx];
@@ -622,30 +623,71 @@ if (cross_fit_oov && ex1.features.size() > 7) {
             }
         }
 
-        if (!answers.empty()) {
-            if (!mean_ents.empty()) {
-                double sum = std::accumulate(mean_ents.begin(), mean_ents.end(), 0.0);
-                fv.token_entropy.mean_entropy = sum / static_cast<double>(mean_ents.size());
-                fv.token_entropy.max_entropy = *std::max_element(max_ents.begin(), max_ents.end());
-            }
-            if (answers.size() >= 2) {
-                fv.disagreement = extractor.extract_semantic_disagreement(answers);
-            }
-            std::string consensus = extractor.select_consensus_answer(answers);
-            CalibrationExample exm;
-            exm.sample_id = s.id;
-            exm.split = s.split;
-            
-           exm.features = fv.to_optional_vector(feat_cfg);
-if (cross_fit_oov && exm.features.size() > 7) {
-    exm.features[7] = cross_fitted_oov[idx];
-}            
- exm.is_correct = evaluate_answer_correctness(consensus, s.reference_answer, s.domain);
-            multi_step_out.push_back(std::move(exm));
+        if (answers.size() >= 2) {
+    for (size_t prefix = 2; prefix <= answers.size(); ++prefix) {
+
+        UncertaintyFeatureVector prefix_fv = fv;
+
+        // Calculate entropy using only generations in this prefix.
+        size_t entropy_count = std::min(prefix, mean_ents.size());
+
+        if (entropy_count > 0) {
+            double entropy_sum = std::accumulate(
+                mean_ents.begin(),
+                mean_ents.begin() + entropy_count,
+                0.0
+            );
+
+            prefix_fv.token_entropy.mean_entropy =
+                entropy_sum / static_cast<double>(entropy_count);
+
+            prefix_fv.token_entropy.max_entropy =
+                *std::max_element(
+                    max_ents.begin(),
+                    max_ents.begin() + entropy_count
+                );
         }
+
+        // Calculate disagreement using only prefix answers.
+        std::vector<std::string> prefix_answers(
+            answers.begin(),
+            answers.begin() + prefix
+        );
+
+        prefix_fv.disagreement =
+            extractor.extract_semantic_disagreement(
+                prefix_answers, s.domain
+            );
+
+        // Generate consensus for this prefix.
+        std::string consensus =
+            extractor.select_consensus_answer(
+                prefix_answers, s.domain
+            );
+
+        CalibrationExample exm;
+        exm.sample_id =
+            s.id + "_prefix_" + std::to_string(prefix);
+        exm.group_id = s.id;
+        exm.split = s.split;
+
+        exm.features =
+            prefix_fv.to_optional_vector(feat_cfg);
+
+        if (cross_fit_oov && exm.features.size() > 7) {
+            exm.features[7] = cross_fitted_oov[idx];
+        }
+
+        exm.is_correct = evaluate_answer_correctness(
+            consensus, s.reference_answer, s.domain
+        );
+
+        multi_step_out.push_back(std::move(exm));
     }
 }
+}
 
+}
 } // namespace
 
 BenchmarkResult BenchmarkEngine::run_benchmark(const DatasetSplits& splits,
